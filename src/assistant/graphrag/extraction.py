@@ -5,23 +5,18 @@
 import json
 import re
 
-from assistant.infra.grounding import (canonical_name,
-                                       find_codes,
-                                       normalize_code,
-                                       load_vocabulary,
-                                       CODE_TYPES)
-
-from assistant.infra.llm import LLMClient
-
-from assistant.infra.schemas import (ENTITY_TYPES,
-                                    EXTRACTION_SCHEMA,
-                                    RELATION_SIGNATURES,
-                                    Chunk,
-                                    Entity,
-                                    ExtractionResult,
-                                    Relation)
-
 from assistant.infra.config import vocabulary
+from assistant.infra.grounding import CODE_TYPES, canonical_name, find_codes
+from assistant.infra.llm import LLMClient
+from assistant.infra.schemas import (
+    ENTITY_TYPES,
+    EXTRACTION_SCHEMA,
+    RELATION_SIGNATURES,
+    Chunk,
+    Entity,
+    ExtractionResult,
+    Relation,
+)
 
 # LaterTODO: сделать как .ENV переменные, если расширять
 ATTEMPTS = 2  # основной запрос и одна повторная попытка
@@ -126,21 +121,21 @@ _FORMAT = """
     }
 }
 Коды пиши как во фрагменте, основываясь на информации из документов, названия - точно как в словаре.
-Никаких пояснений, комментариев и markdown. Если данных нет или это плановые работы: {"entities": [], "relations": []}."""
+Никаких пояснений, комментариев и markdown. 
+Если данных нет или это плановые работы: {"entities": [], "relations": []}."""
 
 _EXAMPLES: list[tuple[str, str]] = [
     (
-        str(
-"""Отчёт о выезде R-2025-002
+        """Отчёт о выезде R-2025-002
 Дата выезда: 04.09.2025. Город: Екатеринбург. Объект: магазин «Зелёная корзина».
 
 Оборудование: чиллер GS 510. На панели горел код E16, давление вне допуска.
 
-Диагностика показала отказ узла: реле давления. Узел заменён, оборудование запущено, температура вышла на режим за 30 минут.
+Диагностика показала отказ узла: реле давления. 
+Узел заменён, оборудование запущено, температура вышла на режим за 30 минут.
 
-Инженер: Абдуллин Р. Т."""),
-        str(
-"""{
+Инженер: Абдуллин Р. Т.""",
+        """{
     "entities": [
         {"type": "Model", "name": "GS-510"},
         {"type": "ErrorCode", "name": "E-16"},
@@ -170,19 +165,18 @@ _EXAMPLES: list[tuple[str, str]] = [
         },
     ],
 }
-""")
+"""
     ),
     (
-    str(
-"""Моноблок BZ-110 входит в линейку «Бриз» компании «ПолярТех». Руководство описывает назначение оборудования, состав узлов и коды ошибок панели управления.
+    """Моноблок BZ-110 входит в линейку «Бриз» компании «ПолярТех». Руководство описывает назначение оборудования, 
+    состав узлов и коды ошибок панели управления.
 Состав узлов
 В BZ-110 установлены следующие узлы.
 
 компрессор – деталь P-2010, поставщик «КомпрессорМаш»
 вентилятор конденсатора – деталь P-2014, поставщик «ВентПром»
-"""),
-    str(
-"""{
+""",
+    """{
     "entities": [
         {"type": "Model", "name": "BZ-110"},
         {"type": "ProductLine", "name":"Бриз"}
@@ -238,7 +232,7 @@ _EXAMPLES: list[tuple[str, str]] = [
         },
     ],
 }
-""")
+"""
     ),
 ]
 
@@ -359,7 +353,8 @@ def extract_chunk(chunk: Chunk, llm: LLMClient) -> ExtractionResult:
     messages = build_context(chunk.text)
     parsed = {"entities": [], "relations": []}
 
-    # Учитывая, что может быть только один повторный запрос на фрагмент, ошибки в найденных сущностях не являются поводом для перезапуска
+    # Учитывая, что может быть только один повторный запрос на фрагмент,
+    # ошибки в найденных сущностях не являются поводом для перезапуска
     # Только грубые ошибки в форматировании
     for _ in range(ATTEMPTS):
         try:
@@ -371,7 +366,10 @@ def extract_chunk(chunk: Chunk, llm: LLMClient) -> ExtractionResult:
                     and re.search(r'"relations"\s*:\s*\[\s*\]', content))
         if parsed["entities"] or parsed["relations"] or empty_ok:
             break
-        messages += [{"role": "user", "content": "В предыдущем ответе была ошибка, необходимо исправление, проведение парсинга заново и возврат только полного JSON ответа."}]  # приходится изменять историю сообщений, иначе ответ кешируется
+        messages += [{"role": "user", "content": "В предыдущем ответе была ошибка, "
+                                                 "необходимо исправление, проведение парсинга заново "
+                                                 "и возврат только полного JSON ответа."}]
+        # приходится изменять историю сообщений, иначе ответ кешируется
 
     """
     print("==RAW==")
@@ -385,7 +383,8 @@ def extract_chunk(chunk: Chunk, llm: LLMClient) -> ExtractionResult:
     print(codes)
     #"""
 
-    # Разделение создания entities и relation от их очистки по контексту из-за того, что в relation могут оказатся валидные сущности
+    # Разделение создания entities и relation от их очистки по контексту
+    # из-за того, что в relation могут оказатся валидные сущности
     entities: dict[tuple[str, str], Entity] = {}
 
     # Проход по связям, добавление сущностей из них

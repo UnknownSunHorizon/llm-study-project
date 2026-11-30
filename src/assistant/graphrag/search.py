@@ -1,14 +1,15 @@
 """Два режима поиска по графу. Требования FR-4, FR-5 и FR-10."""
 import json
 import re
+from collections import deque
 
-import networkx as nx
-
-from assistant.infra.grounding import code_type, find_codes, find_names, normalize_code
+# Без дублирования текстовых инструкций
+from assistant.graphrag.extraction import _ENTITY_HINTS, _LINKS, _RELATION_HINTS
+from assistant.infra.grounding import code_type, find_codes, find_names
 from assistant.infra.llm import LLMClient
 from assistant.infra.schemas import MAP_SCHEMA, Answer, KnowledgeBase
 
-MAX_TOKENS = 1024
+MAX_TOKENS = 4096
 FACTS_LIMIT = 8192
 REFUSAL = "Не найдено данных для ответа."
 
@@ -19,9 +20,37 @@ _RULES = (
     "Ответь на вопрос, используя ТОЛЬКО информацию из контекста.\n"
     "Если в контексте нет ответа, выведи \"Недостаточно информации\".\n"
 )
-_CHAIN = "Если в контексте есть цепочка REPLACED_BY, назови последний элемент в цепочке.\n"
+
+_CHAIN = "Если в контексте есть цепочка REPLACED_BY и вопрос про замену,назови последний элемент в цепочке по логике.\n"
 _MAP = "Верни только JSON: {\"answer\": \"ответ по контексту\", \"score\": 0-10}, где score — полезность контекста.\n"
 _REDUCE = "Контекст - обобщенные выводы по выборкам, объедини их в один связный ответ.\n"
+
+def get_neighbors_with_special_paths(g, start_node, max_depth, special_val="REPLACED_BY"):
+    # Быстро написанный BFS через deque
+    # Если есть "REPLACED_BY" - идёт в глубину
+    visited_depth = {start_node: 0}
+    queue = deque([(start_node, 0)])
+
+    while queue:
+        current, depth = queue.popleft()
+        for neighbor in g.neighbors(current):
+            edge_data = g.get_edge_data(current, neighbor)
+            is_special = edge_data.get("attr") == special_val
+
+            new_depth = depth if is_special else depth + 1
+
+            if new_depth <= max_depth and new_depth < visited_depth.get(neighbor, float("inf")):
+                visited_depth[neighbor] = new_depth
+
+                if is_special:
+                    queue.appendleft((neighbor, new_depth))
+                else:
+                    queue.append((neighbor, new_depth))
+
+    #visited_depth.pop(start_node, None)
+    return list(visited_depth.keys())
+
+
 
 def local_search(question: str, kb: KnowledgeBase, llm: LLMClient) -> Answer:
     """Отвечает на вопрос о конкретных сущностях по фактам из графа.
@@ -35,10 +64,14 @@ def local_search(question: str, kb: KnowledgeBase, llm: LLMClient) -> Answer:
     """
     # TODO: опорные сущности, отбор фактов, запрос к модели, источники
 
-    print("==local_search:==")
-    print(question)
+    #print("==local_search:==")
+    #print(question)
+    #print("nodes:")
     #print(kb.graph.nodes)
-    #print(kb.graph.edges)
+    #print("edges:")
+    #print(kb.graph.edges(data=True))
+    #for rel in kb.graph.edges(data=True):
+    #    print(rel)
 
     # Print используются для проверки сразу всей dev выборки скопом.
     # Без вызова доп. библиотек для нормального логгера, так как это запрещено
@@ -47,72 +80,35 @@ def local_search(question: str, kb: KnowledgeBase, llm: LLMClient) -> Answer:
     g = kb.graph
     #valid_codes = [f"{normalize_code(c)}" for c in find_codes(question)]
     valid_codes = [f"{code_type(code)}:{code}" for code in find_codes(question)]
-    print(valid_codes)
+    names: list[str] = [f"{t}:{n}" for t, n in find_names(question, kb.vocabulary)]
+    #print(valid_codes)
 
-    print("ref1")
-    if any(c not in g for c in valid_codes):
-        return _refusal()  # Ни одного кода из вопроса пользователя нет в базе
-
-
-    print("ref2")
-    names = [f"{t}:{n}" for t, n in find_names(question, kb.vocabulary)]
-    anchors = [a for a in dict.fromkeys(valid_codes + names) if a in g]
-    if not anchors:
+    #print("ref1")
+    if any(c not in g.nodes for c in valid_codes) and (not names):
         return _refusal()
 
+    req_nodes = set(names+valid_codes)
+    #print(req_nodes)
+
+    search_depth = 2
+    if len(req_nodes) >= 2:
+        search_depth = 3
+    
+    for start_node in (names+valid_codes):
+        req_nodes.update(get_neighbors_with_special_paths(
+            kb.graph,
+            start_node,
+            search_depth,
+            "REPLACED_BY"
+        )) # get_neighbors.. уже добавляет изначальный узел в список
+
     facts: dict[tuple, tuple[str, list]] = {}
+    for node in req_nodes:
+        for subj, obj, data in kb.graph.edges(node, data=True):
+            facts[(subj, data["type"], obj)] = (f"{subj} -{data['type']}-> {obj}", data["sources"])
 
-    def link(u: str, v: str) -> None:
-        for a, b in ((u, v), (v, u)):
-            d = g.get_edge_data(a, b)
-            if d and d.get("type"):
-                src = d["sources"] or [*g.nodes[a].get("sources", []), *g.nodes[b].get("sources", [])]
-
-                # type name, name и т.д., если в пред. модулях была ошибка
-                name_a, name_b = g.nodes[a].get("name", a), g.nodes[b].get("name", b)
-
-                # Отображения связи так, как было при извлечении.
-                # LaterTODO: Prompt engineering для qwen
-                facts[(a, d["type"], b)] = (f"{name_a} -{d['type']}-> {name_b}", src)
-
-    def chain(part: str) -> None:
-        seen = {part}
-        while (next_node := next((v for v in g.successors(part)
-                                  if v not in seen
-                                  and g.edges[part, v].get("type") == "REPLACED_BY"),
-                                 None)):
-            link(part, next_node)
-            seen.add(next_node)
-            part = next_node
-
-
-    print("ref3")
-    if len(anchors) == 1:
-        frontier = [anchors[0]]
-        seen = {anchors[0]}
-        for _ in range(2):
-            nxt = []
-            for u in frontier:
-                for v in sorted(set(g.successors(u)) | set(g.predecessors(u))):
-                    link(u, v)
-                    if v not in seen:
-                        seen.add(v)
-                        nxt.append(v)
-            frontier = nxt
-    else:
-        undirected, on_paths = g.to_undirected(as_view=True), set()
-        for i, a in enumerate(anchors):
-            for b in anchors[i + 1:]:
-                for path in nx.all_simple_paths(undirected, a, b, cutoff=3):
-                    on_paths.update(path)
-                    for u, v in zip(path, path[1:]):
-                        link(u, v)
-        for n in sorted(on_paths):
-            if g.nodes[n].get("type") == "Part":
-                chain(n)
-
-
-    print("ref4")
+    #print(facts)
+    #print("ref4")
     lines = []
     kept = []
     size = 0
@@ -127,9 +123,11 @@ def local_search(question: str, kb: KnowledgeBase, llm: LLMClient) -> Answer:
     if not lines:
         return _refusal()
 
+    #print("CONTEXT:", "\n".join(lines))
+
     text = _ask(llm, ["\n".join(lines)], question, _CHAIN)
 
-    print("ANSWER: ", text)
+    #print("ANSWER: ", text)
     return _answer(text, {c for _, src in kept for c in src}, [f for f, _ in kept])
     #raise NotImplementedError("Реализуйте local_search")
 
@@ -142,6 +140,8 @@ def global_search(question: str, kb: KnowledgeBase, llm: LLMClient) -> Answer:
     Если таких ответов нет, возвращается `Answer(..., refused=True)`.
     """
     # TODO: частичные ответы по сводкам, объединение
+
+
 
     #print("global_search:")
     #print(question)
@@ -159,6 +159,8 @@ def global_search(question: str, kb: KnowledgeBase, llm: LLMClient) -> Answer:
                 chunks.update(kb.graph.nodes[n].get("sources", []) if n in kb.graph else [])
     if not partials:
         return _refusal()
+
+    print()
     return _answer(_ask(llm, partials, question, _REDUCE), chunks, partials)
 
     #raise NotImplementedError("Реализуйте global_search")
@@ -168,11 +170,23 @@ def _refusal() -> Answer:
 
 
 def _ask(llm: LLMClient, blocks: list[str], question: str, extra: str = "", schema: dict | None = None) -> str:
+    graph_schema = (
+            "ENTITY_TYPES:\n"
+            + "\n".join(f"- {t} - {tv}" for t, tv in _ENTITY_HINTS.items())
+            + "\n\nRELATION_SIGNATURES:\n"
+            + "\n".join(f"- {r} - {rv}" for r, rv in _RELATION_HINTS.items())
+            + "\n\nНаправление каждой связи (subject -> object):\n"
+            + _LINKS.strip()
+    )
+
+    # Отображение фактов бралось по схеме из лонгрида (Неделя 7: Архитектура RAG)
     prompt = (
-        f"{_RULES}{extra}\nКОНТЕКСТ:\n---\n"
+        f"{_RULES}\n{graph_schema}\n{extra}\n"
+        + "КОНТЕКСТ:\n---\n"
         + "\n---\n".join(blocks)
         + f"\n---\n\nВОПРОС: {question}\nОТВЕТ:"
     )
+    #print(prompt)
     try:
         reply = llm.chat([{"role": "user", "content": prompt}], json_schema=schema, max_tokens=MAX_TOKENS)
         return str(reply.content or "").strip()

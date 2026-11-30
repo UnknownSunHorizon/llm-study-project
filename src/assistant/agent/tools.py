@@ -2,14 +2,12 @@
 
 from collections.abc import Callable
 
+from assistant.graphrag.search import global_search, local_search
 from assistant.infra.erp_client import ErpClient, ErpNotFound, ErpRejected
-from assistant.infra.grounding import code_type, normalize_code, CODE_TYPES, canonical_name, find_codes, normalize_code
+from assistant.infra.grounding import code_type, normalize_code
 from assistant.infra.llm import LLMClient
 from assistant.infra.schemas import KnowledgeBase
 
-from assistant.infra.config import vocabulary
-
-from assistant.graphrag.search import local_search, global_search
 
 # https://huggingface.co/docs/hugs/guides/function-calling + Лонгрид (Неделя 7)
 def _tool(name: str, description: str, **properties) -> dict:

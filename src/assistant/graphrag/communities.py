@@ -4,8 +4,8 @@ from collections import Counter
 
 import networkx as nx
 
-from assistant.infra.llm import LLMClient, SEED
-from assistant.infra.schemas import Community, ENTITY_TYPES
+from assistant.infra.llm import SEED, LLMClient
+from assistant.infra.schemas import Community
 
 MAX_WORDS = 150
 MAX_TOKENS = 512  # С учетом "слов"
@@ -13,9 +13,11 @@ TOP = 5
 NAMES = 6
 
 _SYSTEM = (
-    "Ты технический аналитик по сервисной документации, анализирующий сообщества графа. Пиши на русском языке один связный абзац"
+    "Ты технический аналитик по сервисной документации, анализирующий сообщества графа. "
+    "Пиши на русском языке один связный абзац"
     " на 4-6 предложений, не более 150 слов. Используй только данные пользователя."
-    " Числа уже были посчитаны: их необходимо переписывать их как есть, не проводя расчетов."  # TDEBT: В контекст заложено нежелаемое поведение?
+    " Числа уже были посчитаны: их необходимо переписывать их как есть, не проводя расчетов."  
+    # TDEBT: В контекст заложено нежелаемое поведение?
     "Никаких вводных фраз, пояснений, комментариев и markdown"
     "Вес связи - это число чанков, которые подтвердили эту связь."
 )
@@ -50,7 +52,7 @@ def detect_communities(graph: nx.DiGraph) -> list[Community]:
         # Каждый изолированный узел является своим сообществом, а отсутствие веса не позволит сделать расчет
         groups: list[set[str]] = [{node} for node in plain.nodes()]
     else:
-        groups = nx.community.louvain_communities(plain, weight="weight", resolution=1.0, seed=SEED)
+        groups = nx.community.louvain_communities(plain, weight="weight", resolution=1.5, seed=SEED)
     ordered = sorted(groups, key=lambda nodes: (-len(nodes), min(nodes)))
     return [Community(community_id=index, nodes=sorted(nodes)) for index, nodes in enumerate(ordered)]
 
