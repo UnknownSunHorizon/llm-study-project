@@ -35,13 +35,26 @@ def local_search(question: str, kb: KnowledgeBase, llm: LLMClient) -> Answer:
     """
     # TODO: опорные сущности, отбор фактов, запрос к модели, источники
 
+    print("==local_search:==")
+    print(question)
+    #print(kb.graph.nodes)
+    #print(kb.graph.edges)
+
+    # Print используются для проверки сразу всей dev выборки скопом.
+    # Без вызова доп. библиотек для нормального логгера, так как это запрещено
+    # В последней версии должны быть закомментированы
+
     g = kb.graph
     #valid_codes = [f"{normalize_code(c)}" for c in find_codes(question)]
     valid_codes = [f"{code_type(code)}:{code}" for code in find_codes(question)]
     print(valid_codes)
+
+    print("ref1")
     if any(c not in g for c in valid_codes):
         return _refusal()  # Ни одного кода из вопроса пользователя нет в базе
 
+
+    print("ref2")
     names = [f"{t}:{n}" for t, n in find_names(question, kb.vocabulary)]
     anchors = [a for a in dict.fromkeys(valid_codes + names) if a in g]
     if not anchors:
@@ -72,6 +85,8 @@ def local_search(question: str, kb: KnowledgeBase, llm: LLMClient) -> Answer:
             seen.add(next_node)
             part = next_node
 
+
+    print("ref3")
     if len(anchors) == 1:
         frontier = [anchors[0]]
         seen = {anchors[0]}
@@ -96,6 +111,8 @@ def local_search(question: str, kb: KnowledgeBase, llm: LLMClient) -> Answer:
             if g.nodes[n].get("type") == "Part":
                 chain(n)
 
+
+    print("ref4")
     lines = []
     kept = []
     size = 0
@@ -111,6 +128,8 @@ def local_search(question: str, kb: KnowledgeBase, llm: LLMClient) -> Answer:
         return _refusal()
 
     text = _ask(llm, ["\n".join(lines)], question, _CHAIN)
+
+    print("ANSWER: ", text)
     return _answer(text, {c for _, src in kept for c in src}, [f for f, _ in kept])
     #raise NotImplementedError("Реализуйте local_search")
 
@@ -123,6 +142,10 @@ def global_search(question: str, kb: KnowledgeBase, llm: LLMClient) -> Answer:
     Если таких ответов нет, возвращается `Answer(..., refused=True)`.
     """
     # TODO: частичные ответы по сводкам, объединение
+
+    #print("global_search:")
+    #print(question)
+    #print(kb.graph.edges)
 
     partials, chunks = [], set()
     for community in kb.communities:
